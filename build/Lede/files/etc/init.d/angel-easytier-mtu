@@ -1,0 +1,39 @@
+#!/bin/sh /etc/rc.common
+# Angel-Wrt EasyTier MTU 自愈（2026-12-03）
+#
+# 背景：EasyTier 加密模式 tun 默认 MTU 1360，LAN 设备按 1500 发 TCP，
+#       大包被 PTB 丢弃，跨网 SMB 等大传输反复重传、速度极慢。
+# 方案：独立 nft 表对 tun0  FORWARD 双向做 MSS clamp 1320。
+#       独立表不受 fw4 自身 restart 影响，开机由 init.d 自动加载。
+# 注意：仅处理 tun0（EasyTier 虚拟网卡）；未装/未启用 EasyTier 时规则无害。
+
+START=99
+STOP=15
+USE_PROCD=0
+
+IFACE="tun0"
+MSS="1320"
+TABLE="inet angel_easytier_mtu"
+
+start() {
+    nft delete table $TABLE >/dev/null 2>&1
+    nft -f - <<EOF
+table inet angel_easytier_mtu {
+    chain forward {
+        type filter hook forward priority 0; policy accept;
+        iifname "$IFACE" tcp flags syn tcp option maxseg size set $MSS
+        oifname "$IFACE" tcp flags syn tcp option maxseg size set $MSS
+    }
+}
+EOF
+    logger -t angel-easytier-mtu "MSS clamp $MSS enabled on $IFACE (both directions)"
+}
+
+stop() {
+    nft delete table $TABLE >/dev/null 2>&1
+    logger -t angel-easytier-mtu "MSS clamp removed"
+}
+
+boot() {
+    start
+}
