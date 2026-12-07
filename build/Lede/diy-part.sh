@@ -15,8 +15,13 @@ export Kernel_partition_size="0"            # 内核分区大小,每个机型默
 export Rootfs_partition_size="0"            # 系统分区大小,每个机型默认值不一样 (填写您想要的数值,默认一般300左右,数值以MB计算，填0为不作修改),如果你不懂就填0
 
 # 默认主题设置
-export Mandatory_theme="argon"              # 将bootstrap替换您需要的主题为必选主题(可自行更改您要的,源码要带此主题就行,填写名称也要写对) (填写主题名称,填0为不作修改)
-export Default_theme="argon"                # 多主题时,选择某主题为默认第一主题 (填写主题名称,填0为不作修改)
+# MaoFan 猫点饭（2026-12-07 集成）：主题+仪表盘四件套由 diy-plugins.sh 在 feeds update 前放入 package/。
+# Mandatory 必须填 0：装上 luci-app-maofan 后，框架 Diy_definition 用 grep -c "maofan=y" -eq '1' 校验，
+# 会把 luci-theme-maofan=y 和 luci-app-maofan=y 数成 2 → 误判"主题不存在"回退 bootstrap 并打红错
+# （argon 当年没事是因为 luci-app-argon-config=y 不匹配 "argon=y"）。
+# 主题选中改由 Default_theme 追加的 CONFIG 行保证，app/data/stun 靠主题 DEPENDS 自动带出，效果等价。
+export Mandatory_theme="0"                  # 必选主题替换(填0为不作修改；MaoFan 集成必须为0,原因见上)
+export Default_theme="maofan"               # 默认第一主题=MaoFan 猫点饭 (填写主题名称,填0为不作修改)
 
 # 旁路由选项
 export Gateway_Settings="0"                 # 旁路由设置 IPv4 网关(填入您的网关IP为启用)(填0为不作修改)

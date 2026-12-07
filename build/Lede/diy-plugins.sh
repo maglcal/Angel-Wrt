@@ -93,3 +93,29 @@ else
     echo "警告：OpenList2 源拉取失败，固件将不含 OpenList" >&2
 fi
 rm -rf "${OpenList2_tmp}"
+
+# ---------- MaoFan 猫点饭主题 + 仪表盘（huladabang/luci-theme-maofan 四件套） ----------
+# 覆盖范围：luci-theme-maofan(主题) + luci-app-maofan(仪表盘/主页/静态IP) + maofan-data(采集守护) + maofan-stun(NAT 探测)。
+# 默认主题由 diy-part.sh 的 Default_theme="maofan" 控制（Mandatory 必须为 0，原因见该文件注释）。
+# 注意：框架 Default_theme 处理会 sed -i "/maofan/d" 清掉 seed 里所有含 maofan 的行再追加主题 CONFIG，
+#       所以其余三包不能靠 seed 选中，必须由下面两行 DEPENDS 追加随主题自动带出。
+# 依赖链：luci-theme-maofan=y → select luci-app-maofan（brand/设置按钮硬链 admin/dashboard，必须成对）
+#         → select maofan-data（+maofan-stun，NAT 测试用二进制，缺失时才降级 ucode 探测）。
+Maofan_ver="v1.2.0"   # 版本钉子：跟随上游 Release tag 手动更新
+Maofan_tmp="$(mktemp -d)"
+if git clone -q --depth=1 -b "${Maofan_ver}" https://github.com/huladabang/luci-theme-maofan.git "${Maofan_tmp}/src"; then
+    mkdir -p "${base}/package/luci-theme-maofan" "${base}/package/luci-app-maofan" \
+             "${base}/package/maofan-data" "${base}/package/maofan-stun"
+    cp -Rf "${Maofan_tmp}/src/packages/luci-theme-maofan/." "${base}/package/luci-theme-maofan/"
+    cp -Rf "${Maofan_tmp}/src/packages/luci-app-maofan/." "${base}/package/luci-app-maofan/"
+    cp -Rf "${Maofan_tmp}/src/packages/maofan-data/." "${base}/package/maofan-data/"
+    cp -Rf "${Maofan_tmp}/src/packages/maofan-stun/." "${base}/package/maofan-stun/"
+    sed -i 's/^  DEPENDS:=+luci-base$/  DEPENDS:=+luci-base +luci-app-maofan/' "${base}/package/luci-theme-maofan/Makefile"
+    sed -i 's/^  DEPENDS:=+luci-base +maofan-data$/  DEPENDS:=+luci-base +maofan-data +maofan-stun/' "${base}/package/luci-app-maofan/Makefile"
+    grep -q "+luci-app-maofan" "${base}/package/luci-theme-maofan/Makefile" && \
+        echo "MaoFan 猫点饭已就位（${Maofan_ver}，四件套 + DEPENDS 已串好，随默认主题自动选中）" || \
+        { echo "警告：MaoFan DEPENDS 串接失败（上游 Makefile 结构可能已变），仪表盘可能不会进固件" >&2; }
+else
+    echo "警告：MaoFan 源拉取失败，固件将不含该主题（框架会回退默认主题）" >&2
+fi
+rm -rf "${Maofan_tmp}"
