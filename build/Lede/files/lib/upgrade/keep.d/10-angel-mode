@@ -10,3 +10,8 @@
 /etc/angel-mode.state
 /etc/angel-wizard.dismissed
 /etc/angel-pkg.list
+# 2026-12-09 追加：手装插件本地 ipk 缓存 + 自定义软件源 + 透明代理配置，
+# 整盘写入后配合 angel-pkg-restore 离线恢复（源里没有的私有包全靠本地缓存）。
+/usr/lib/angel-pkg/ipk/
+/etc/opkg/customfeeds.conf
+/etc/mihomo/

@@ -119,3 +119,22 @@ else
     echo "警告：MaoFan 源拉取失败，固件将不含该主题（框架会回退默认主题）" >&2
 fi
 rm -rf "${Maofan_tmp}"
+
+# ---------- Argon 主题（jerrykuku，备选主题，可在 LuCI 手动切换） ----------
+# 背景：argon 是设备上历史遗留的手装主题，2026-12-09 决定固化进固件，
+#       避免整盘写入更新后主题丢失。默认主题仍是 maofan（见 diy-part.sh），
+#       两者可共存，用户在 LuCI 里手动切换。
+# 仓库结构：jerrykuku/luci-theme-argon 仓库根目录即包本体（Makefile/htdocs/luasrc/root）。
+# 注意：框架只 sed 掉含 maofan 的行，argon 的 seed 行不会被误删。
+Argon_ver="v3.2.1"   # 版本钉子：跟随上游 Release tag 手动更新
+Argon_tmp="$(mktemp -d)"
+if git clone -q --depth=1 -b "${Argon_ver}" https://github.com/jerrykuku/luci-theme-argon.git "${Argon_tmp}/src"; then
+    mkdir -p "${base}/package/luci-theme-argon"
+    cp -Rf "${Argon_tmp}/src/." "${base}/package/luci-theme-argon/"
+    grep -q "PKG_NAME" "${base}/package/luci-theme-argon/Makefile" && \
+        echo "Argon 主题已就位（${Argon_ver}，seed 选中，可在 LuCI 手动切换）" || \
+        { echo "警告：Argon 源结构异常（Makefile 缺失），可能无法编译" >&2; }
+else
+    echo "警告：Argon 主题源拉取失败，固件将不含该主题" >&2
+fi
+rm -rf "${Argon_tmp}"
