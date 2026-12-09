@@ -7,11 +7,15 @@
 #       check_network 巡检等）都会 flush 掉该地址且无人补回：
 #       100.64.77.0/24 路由消失 + EasyTier zone masq 无源地址，
 #       家里→公司内网单向死亡（2026-12-09 实测事故）。
-# 方案：从 /etc/easytier/config.toml 解析 ipv4，tun0 缺地址则幂等补回；
+# 方案：①地址自愈——从 /etc/easytier/config.toml 解析 ipv4，tun0 缺地址
+#       则幂等补回；②路由自愈——按 easytier-cli route 解析远端 peer 广告
+#       的 proxy 网段，内核缺路由则补（network restart 会冲掉这些路由，
+#       easytier 记账不失效、不会重装——2026-12-09 演练实测：地址补回后
+#       10.0.0.0/23 仍缺失、ping 家里内网不通，重启 easytier 才恢复）。
 #       每 5 分钟 cron 巡检兜底运行时 network restart 场景。
 #       注意：rc.d 开机串行执行且 angel-* 字母序先于 easytier（2026-12-09
-#       设备实测），开机时 tun0 必然还不存在——开机地址由 easytier 自赋，
-#       本脚本不做等待（等待会拖慢开机），巡检才是主要保护。
+#       设备实测），开机时 tun0 必然还不存在——开机地址/路由由 easytier
+#       自赋，本脚本不做等待（等待会拖慢开机），巡检才是主要保护。
 #       未装/未启用 EasyTier 时静默退出。
 # 手动执行：/etc/init.d/angel-easytier-guard check
 
@@ -53,6 +57,38 @@ ensure_addr() {
     fi
 }
 
+# 从配置解析 hostname（路由自愈时排除本地行）
+get_hostname() {
+    [ -f "$CFG" ] || return 1
+    grep -E '^[[:space:]]*hostname' "$CFG" | head -n1 | sed 's/.*=[[:space:]]*//; s/"//g; s/[[:space:]]*$//'
+}
+
+# 确保远端 peer 广告的 proxy 网段在内核路由表里（缺失才补，幂等）。
+# 双保险排除本地行：hostname 比对 + next_hop 为 Local，
+# 防止把本机直连网段（如公司 LAN 10.6.9.0/24）劫持进 tun0。
+ensure_routes() {
+    [ -d "/sys/class/net/$IFACE" ] || return 0
+    command -v easytier-cli >/dev/null 2>&1 || return 0
+    _local=$(get_hostname) || _local=""
+    [ -n "$_local" ] || return 0
+    easytier-cli route 2>/dev/null | awk -F'|' -v local="$_local" '
+        NR > 2 {
+            gsub(/^[ \t]+|[ \t]+$/, "", $3)
+            gsub(/^[ \t]+|[ \t]+$/, "", $4)
+            gsub(/^[ \t]+|[ \t]+$/, "", $6)
+            if ($3 != local && $6 != "Local" && $4 != "") print $4
+        }' | tr ',' '\n' | tr -d ' ' | while read -r _cidr; do
+        [ -n "$_cidr" ] || continue
+        # 已有同前缀路由（任意设备）就不动，避免劫持直连网段
+        ip route show table main 2>/dev/null | grep -q "^$_cidr " && continue
+        if ip route replace "$_cidr" dev "$IFACE" 2>/dev/null; then
+            logger -t "$LOGTAG" "已补回 proxy 路由: $_cidr dev $IFACE"
+        else
+            logger -t "$LOGTAG" "补回 proxy 路由 $_cidr 失败"
+        fi
+    done
+}
+
 ensure_cron() {
     touch "$CRON_FILE" 2>/dev/null
     grep -qF "angel-easytier-guard check" "$CRON_FILE" 2>/dev/null && return 0
@@ -63,6 +99,7 @@ ensure_cron() {
 
 check() {
     ensure_addr
+    ensure_routes
 }
 
 start() {
