@@ -1,0 +1,81 @@
+#!/bin/sh /etc/rc.common
+# Angel-Wrt EasyTier tun0 IPv4 地址自愈（2026-12-09）
+#
+# 背景：tun0 的 IPv4 地址由 easytier-core 创建时经 netlink 赋予，
+#       netifd 的 EasyTier 接口是 proto none 不管理地址。任何
+#       /etc/init.d/network restart（固件自带 restart_scripts、
+#       check_network 巡检等）都会 flush 掉该地址且无人补回：
+#       100.64.77.0/24 路由消失 + EasyTier zone masq 无源地址，
+#       家里→公司内网单向死亡（2026-12-09 实测事故）。
+# 方案：开机等 tun0 出现后检查地址，缺失则从 /etc/easytier/config.toml
+#       解析 ipv4 并 ip addr replace 补回（幂等）；每 5 分钟 cron 巡检
+#       兜底运行时 network restart 场景。未装/未启用 EasyTier 时静默退出。
+# 手动执行：/etc/init.d/angel-easytier-guard check
+
+START=99
+# 非 procd 脚本不要设置 USE_PROCD：rc.common 判定用 [ -n "$USE_PROCD" ]（非空即真），
+# 写 0 也会进 procd 分支，start() 被换成空实现，脚本开机静默失效（2026-12-09 实测）。
+# check 是自定义命令，必须 extra_command 声明，否则 rc.common 只打印帮助不执行
+# （2026-12-09 设备实测踩坑：cron 调 check 静默空跑）。
+extra_command "check" "检查并补回 tun0 IPv4 地址（巡检入口）"
+
+CFG="/etc/easytier/config.toml"
+IFACE="tun0"
+CRON_FILE=/etc/crontabs/root
+CRON_LINE='*/5 * * * * /etc/init.d/angel-easytier-guard check >/dev/null 2>&1'
+LOGTAG="angel-easytier-guard"
+
+# 从 easytier 配置解析 ipv4，支持 ipv4="1.2.3.4" 与 ipv4="1.2.3.4/24"
+get_addr() {
+    [ -f "$CFG" ] || return 1
+    _v=$(grep -E '^[[:space:]]*ipv4' "$CFG" | head -n1 | sed 's/.*=[[:space:]]*//; s/"//g; s/[[:space:]]*$//')
+    [ -n "$_v" ] || return 1
+    case "$_v" in
+        */*) echo "$_v" ;;
+        *)   echo "$_v/24" ;;
+    esac
+}
+
+ensure_addr() {
+    # tun0 不存在 = easytier 未运行/未安装，不动作
+    [ -d "/sys/class/net/$IFACE" ] || return 0
+    _addr=$(get_addr) || return 0
+    _ip=${_addr%/*}
+    # 地址已在 → 幂等跳过
+    ip -4 addr show dev "$IFACE" 2>/dev/null | grep -q "inet $_ip/" && return 0
+    if ip addr replace "$_addr" dev "$IFACE" 2>/dev/null; then
+        logger -t "$LOGTAG" "已补回 $IFACE IPv4: $_addr（network restart 后地址丢失）"
+    else
+        logger -t "$LOGTAG" "补回 $IFACE IPv4 $_addr 失败"
+    fi
+}
+
+ensure_cron() {
+    touch "$CRON_FILE" 2>/dev/null
+    grep -qF "angel-easytier-guard check" "$CRON_FILE" 2>/dev/null && return 0
+    echo "$CRON_LINE" >> "$CRON_FILE"
+    /etc/init.d/cron restart >/dev/null 2>&1
+    logger -t "$LOGTAG" "已注册 5 分钟巡检 cron"
+}
+
+check() {
+    ensure_addr
+}
+
+start() {
+    check
+    ensure_cron
+}
+
+boot() {
+    # angel-* 字母序先于 easytier 执行，此时 tun0 尚不存在，等待其出现。
+    # 最多等 30 秒；EasyTier 未启用（无配置）则直接退出，不拖慢开机。
+    [ -f "$CFG" ] || return 0
+    _i=0
+    while [ "$_i" -lt 15 ]; do
+        [ -d "/sys/class/net/$IFACE" ] && break
+        sleep 2
+        _i=$((_i + 1))
+    done
+    start
+}
