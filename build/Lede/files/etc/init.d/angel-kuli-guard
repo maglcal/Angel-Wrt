@@ -18,6 +18,9 @@
 START=99
 # 非 procd 脚本不要设置 USE_PROCD：rc.common 判定用 [ -n "$USE_PROCD" ]（非空即真），
 # 写 0 也会进 procd 分支，start() 被换成空实现，脚本开机静默失效（2026-12-09 实测）。
+# check 是自定义命令，必须 extra_command 声明，否则 rc.common 只打印帮助不执行
+# （2026-12-09 设备实测踩坑：cron 调 check 静默空跑）。
+extra_command "check" "幂等补齐 tproxy 策略路由（巡检入口）"
 
 CRON_FILE=/etc/crontabs/root
 CRON_LINE='*/5 * * * * /etc/init.d/angel-kuli-guard check >/dev/null 2>&1'
