@@ -7,9 +7,12 @@
 #       check_network 巡检等）都会 flush 掉该地址且无人补回：
 #       100.64.77.0/24 路由消失 + EasyTier zone masq 无源地址，
 #       家里→公司内网单向死亡（2026-12-09 实测事故）。
-# 方案：开机等 tun0 出现后检查地址，缺失则从 /etc/easytier/config.toml
-#       解析 ipv4 并 ip addr replace 补回（幂等）；每 5 分钟 cron 巡检
-#       兜底运行时 network restart 场景。未装/未启用 EasyTier 时静默退出。
+# 方案：从 /etc/easytier/config.toml 解析 ipv4，tun0 缺地址则幂等补回；
+#       每 5 分钟 cron 巡检兜底运行时 network restart 场景。
+#       注意：rc.d 开机串行执行且 angel-* 字母序先于 easytier（2026-12-09
+#       设备实测），开机时 tun0 必然还不存在——开机地址由 easytier 自赋，
+#       本脚本不做等待（等待会拖慢开机），巡检才是主要保护。
+#       未装/未启用 EasyTier 时静默退出。
 # 手动执行：/etc/init.d/angel-easytier-guard check
 
 START=99
@@ -68,14 +71,8 @@ start() {
 }
 
 boot() {
-    # angel-* 字母序先于 easytier 执行，此时 tun0 尚不存在，等待其出现。
-    # 最多等 30 秒；EasyTier 未启用（无配置）则直接退出，不拖慢开机。
-    [ -f "$CFG" ] || return 0
-    _i=0
-    while [ "$_i" -lt 15 ]; do
-        [ -d "/sys/class/net/$IFACE" ] && break
-        sleep 2
-        _i=$((_i + 1))
-    done
+    # angel-* 排在 easytier 之前，此时 tun0 必然不存在，等待只会拖慢开机
+    # （rc.d 串行，2026-12-09 设备实测）。直接 start()：注册 cron 巡检，
+    # 开机地址由 easytier 自赋，运行时丢失靠 cron 兜底。
     start
 }
