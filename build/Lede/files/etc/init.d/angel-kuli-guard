@@ -1,0 +1,62 @@
+#!/bin/sh /etc/rc.common
+# Angel-Wrt kuli-helper tproxy 策略路由自愈（2026-12-09）
+#
+# 背景：kuli-helper（闭源第三方插件）接管局域网流量时给包打 fwmark 0x1a3，
+#       需要配套策略路由把打了标的包本地投递（table 100 local default）。
+#       插件自身接管脚本不稳定：2026-12-09 实测一次全失败（缺策略路由，
+#       全公司 UDP 静默死亡数小时，日志却报"已接管成功"）、一次部分成功，
+#       失败时只打 WARN 不自愈；开机走 rc.local 也覆盖不到运行时 restart
+#       失败的场景。
+# 方案：幂等补齐三条规则（不存在才 add），开机 + 每 5 分钟 cron 巡检，
+#       缺失自动补回并 logger 记录。
+#       规则只在包带 fwmark 0x1a3 标记时生效——未装 kuli-helper 或代理
+#       关闭时为惰性规则，无副作用；与插件自建的 table 419/pref 1890
+#       互不干扰（本脚本只碰 table 100 / pref 100/101，插件 restore
+#       只删 table 0x1a3 的规则）。
+# 手动执行：/etc/init.d/angel-kuli-guard check
+
+START=99
+# 非 procd 脚本不要设置 USE_PROCD：rc.common 判定用 [ -n "$USE_PROCD" ]（非空即真），
+# 写 0 也会进 procd 分支，start() 被换成空实现，脚本开机静默失效（2026-12-09 实测）。
+
+CRON_FILE=/etc/crontabs/root
+CRON_LINE='*/5 * * * * /etc/init.d/angel-kuli-guard check >/dev/null 2>&1'
+LOGTAG="angel-kuli-guard"
+
+ensure_routes() {
+    _fixed=""
+    ip route show table 100 2>/dev/null | grep -q 'local default' || {
+        ip route add local 0.0.0.0/0 dev lo table 100 2>/dev/null && _fixed="$_fixed table100-local"
+    }
+    ip rule show 2>/dev/null | grep -q 'fwmark 0x1a3 lookup 100' || {
+        ip rule add fwmark 0x1a3 lookup 100 pref 100 2>/dev/null && _fixed="$_fixed pref100-fwmark"
+    }
+    ip rule show 2>/dev/null | grep -q 'to 198.18.0.0/15 lookup 100' || {
+        ip rule add to 198.18.0.0/15 lookup 100 pref 101 2>/dev/null && _fixed="$_fixed pref101-fakeip"
+    }
+    [ -n "$_fixed" ] && logger -t "$LOGTAG" "补齐缺失的 tproxy 策略路由:$_fixed"
+    return 0
+}
+
+ensure_cron() {
+    touch "$CRON_FILE" 2>/dev/null
+    grep -qF "angel-kuli-guard check" "$CRON_FILE" 2>/dev/null && return 0
+    echo "$CRON_LINE" >> "$CRON_FILE"
+    /etc/init.d/cron restart >/dev/null 2>&1
+    logger -t "$LOGTAG" "已注册 5 分钟巡检 cron"
+}
+
+check() {
+    # 未装 kuli-helper 时不动作（规则本身惰性无害，但没必要跑）
+    [ -x /usr/bin/kuli-helper ] || return 0
+    ensure_routes
+}
+
+start() {
+    check
+    ensure_cron
+}
+
+boot() {
+    start
+}
