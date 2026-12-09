@@ -9,7 +9,8 @@
 
 START=99
 STOP=15
-USE_PROCD=0
+# 非 procd 脚本不要设置 USE_PROCD：rc.common 判定用 [ -n "$USE_PROCD" ]（非空即真），
+# 写 0 也会进 procd 分支，start() 被换成空实现，脚本开机静默失效（2026-12-09 实测）。
 
 IFACE="tun0"
 MSS="1320"
