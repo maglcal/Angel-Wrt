@@ -20,6 +20,7 @@ build/Lede/
   settings.ini    # 编译开关（源码/分支/上传/缓存等）
   seed/x86_64     # x86_64 固件的 .config 种子
   diy-part.sh     # 自定义插件/包脚本
+  diy-plugins.sh  # 第三方插件/主题拉取与本地包覆盖（含版本策略）
   relevance/start # 触发文件（入口 workflow 通过改动它触发编译）
 ```
 
@@ -40,6 +41,16 @@ build/Lede/
 - **ttyd 网页终端**、**irqbalance** 中断均衡、**zram-swap** 内存压缩
 
 lite 精简版仅含网络工具与 SQM/irqbalance/zram-swap。
+
+## 第三方主题版本策略（2026-12-19 起）
+
+MaoFan（默认主题）与 Argon 主题的版本**不再手动钉死**，改为构建时动态获取（`build/Lede/diy-plugins.sh`）：
+
+- **动态取最新**：每次编译用 `git ls-remote --tags` 拉取上游最新 release tag（`sort -V` 语义排序，不走 GitHub API、无速率限制），编译出来的固件自动带上上游最新版——设备端在线升级到的版本与下次重编固件的版本一致，不会互相回退。
+- **失败回退钉子**：取不到 tag（断网 / 上游删 tag）时回退钉死版本（MaoFan `v1.2.0` / Argon `v3.2.1`）并在构建日志打警告，不中断编译。
+- **上游改结构只告警不炸**：若上游 Makefile 布局变化导致依赖串接 sed 未命中，仅告警（该主题可能不进固件），编译继续。
+
+背景：此前 MaoFan 钉在 `v1.2.0`，设备端在线升级到 `1.3.0` 后，重编固件会把主题打回 `1.2.0`；2026-12-19 改为动态取 tag 后该问题消除。
 
 ## 依赖
 
