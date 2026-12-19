@@ -101,7 +101,12 @@ rm -rf "${OpenList2_tmp}"
 #       所以其余三包不能靠 seed 选中，必须由下面两行 DEPENDS 追加随主题自动带出。
 # 依赖链：luci-theme-maofan=y → select luci-app-maofan（brand/设置按钮硬链 admin/dashboard，必须成对）
 #         → select maofan-data（+maofan-stun，NAT 测试用二进制，缺失时才降级 ucode 探测）。
-Maofan_ver="v1.2.0"   # 版本钉子：跟随上游 Release tag 手动更新
+# 版本策略（2026-12-19 改）：构建时动态取上游最新 release tag，取不到才回退钉子。
+# 动态取用 git ls-remote（无 GitHub API 速率限制，与 clone 同一条网络路径）；
+# sort -V 语义化排序保证 v1.10.0 > v1.9.9。回退钉子只在断网/上游删 tag 时兜底。
+Maofan_pin="v1.2.0"   # 回退钉子：动态获取失败时使用
+Maofan_ver="$(git ls-remote --tags --refs https://github.com/huladabang/luci-theme-maofan.git 2>/dev/null | sed 's|.*refs/tags/||' | grep -E '^v[0-9]' | sort -V | tail -1)"
+[ -n "${Maofan_ver}" ] || { Maofan_ver="${Maofan_pin}"; echo "警告：MaoFan 最新 tag 获取失败，回退钉子 ${Maofan_pin}" >&2; }
 Maofan_tmp="$(mktemp -d)"
 if git clone -q --depth=1 -b "${Maofan_ver}" https://github.com/huladabang/luci-theme-maofan.git "${Maofan_tmp}/src"; then
     mkdir -p "${base}/package/luci-theme-maofan" "${base}/package/luci-app-maofan" \
@@ -126,7 +131,10 @@ rm -rf "${Maofan_tmp}"
 #       两者可共存，用户在 LuCI 里手动切换。
 # 仓库结构：jerrykuku/luci-theme-argon 仓库根目录即包本体（Makefile/htdocs/luasrc/root）。
 # 注意：框架只 sed 掉含 maofan 的行，argon 的 seed 行不会被误删。
-Argon_ver="v3.2.1"   # 版本钉子：跟随上游 Release tag 手动更新
+# 版本策略同 MaoFan（2026-12-19 改）：动态取最新 release tag，失败回退钉子。
+Argon_pin="v3.2.1"   # 回退钉子：动态获取失败时使用
+Argon_ver="$(git ls-remote --tags --refs https://github.com/jerrykuku/luci-theme-argon.git 2>/dev/null | sed 's|.*refs/tags/||' | grep -E '^v[0-9]' | sort -V | tail -1)"
+[ -n "${Argon_ver}" ] || { Argon_ver="${Argon_pin}"; echo "警告：Argon 最新 tag 获取失败，回退钉子 ${Argon_pin}" >&2; }
 Argon_tmp="$(mktemp -d)"
 if git clone -q --depth=1 -b "${Argon_ver}" https://github.com/jerrykuku/luci-theme-argon.git "${Argon_tmp}/src"; then
     mkdir -p "${base}/package/luci-theme-argon"
