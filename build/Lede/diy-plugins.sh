@@ -93,3 +93,40 @@ else
     echo "警告：OpenList2 源拉取失败，固件将不含 OpenList" >&2
 fi
 rm -rf "${OpenList2_tmp}"
+
+# ---------- MaoFan 猫点饭主题 + 家庭网络仪表盘（huladabang/luci-theme-maofan 四件套） ----------
+# 上游：https://github.com/huladabang/luci-theme-maofan（Apache-2.0，ucode LuCI，23.05/24.10/25.12+）
+# 四件套：luci-theme-maofan(主题外壳) + luci-app-maofan(仪表盘/静态IP) + maofan-data(ucode 采集守护) + maofan-stun(NAT 探测 C 静态二进制)
+#
+# 在线升级（上游自带，无需固件额外支持）：仪表盘每 24h 静默检查 mao.fan/openwrt/theme/latest.json，
+#   一键下载 ipk 走 opkg/apk 升级（强制校验 SHA256SUMS.txt）。固件只需把主题装好并设为默认，
+#   之后升级走主题自带机制，无需重编译。升级务必用普通 opkg install，切勿 --force-reinstall
+#   （会触发 luci-theme-maofan 的 postrm 把默认主题重置回 Bootstrap）。
+#
+# 版本策略（不绑定版本）：构建时 git ls-remote 动态取上游最新 release tag，取不到才回退钉子。
+#   sort -V 语义化排序保证 v1.10.0 > v1.9.9；回退钉子仅断网/上游删 tag 时兜底。
+#
+# 选中方式：框架 Default_theme 处理会清掉 seed 里含 maofan 的行，四件套无法靠 seed 选中，
+#   故用 DEPENDS 串接（theme→app→data+stun），随默认主题自动带出全部四包。
+Maofan_pin="v1.3.4"   # 回退钉子：仅动态获取失败时兜底（当前上游最新 tag）
+Maofan_ver="$(git ls-remote --tags --refs https://github.com/huladabang/luci-theme-maofan.git 2>/dev/null | sed 's|.*refs/tags/||' | grep -E '^v[0-9]' | sort -V | tail -1)"
+[ -n "${Maofan_ver}" ] || { Maofan_ver="${Maofan_pin}"; echo "警告：MaoFan 最新 tag 获取失败，回退钉子 ${Maofan_pin}" >&2; }
+Maofan_tmp="$(mktemp -d)"
+if git clone -q --depth=1 -b "${Maofan_ver}" https://github.com/huladabang/luci-theme-maofan.git "${Maofan_tmp}/src"; then
+    mkdir -p "${base}/package/luci-theme-maofan" "${base}/package/luci-app-maofan" \
+             "${base}/package/maofan-data" "${base}/package/maofan-stun"
+    cp -Rf "${Maofan_tmp}/src/packages/luci-theme-maofan/." "${base}/package/luci-theme-maofan/"
+    cp -Rf "${Maofan_tmp}/src/packages/luci-app-maofan/." "${base}/package/luci-app-maofan/"
+    cp -Rf "${Maofan_tmp}/src/packages/maofan-data/." "${base}/package/maofan-data/"
+    cp -Rf "${Maofan_tmp}/src/packages/maofan-stun/." "${base}/package/maofan-stun/"
+    # DEPENDS 串接：上游 Makefile 依赖是断开的（theme 只依赖 luci-base），这里补成 theme→app→data+stun，
+    # 让默认主题把仪表盘/采集/NAT 探测一并带进固件。
+    sed -i 's/^  DEPENDS:=+luci-base$/  DEPENDS:=+luci-base +luci-app-maofan/' "${base}/package/luci-theme-maofan/Makefile"
+    sed -i 's/^  DEPENDS:=+luci-base +maofan-data$/  DEPENDS:=+luci-base +maofan-data +maofan-stun/' "${base}/package/luci-app-maofan/Makefile"
+    grep -q "+luci-app-maofan" "${base}/package/luci-theme-maofan/Makefile" && \
+        echo "MaoFan 猫点饭已就位（${Maofan_ver}，四件套 + DEPENDS 串接，随默认主题自动选中；在线升级走主题自带机制）" || \
+        { echo "警告：MaoFan DEPENDS 串接失败（上游 Makefile 结构可能已变），仪表盘可能不会进固件" >&2; }
+else
+    echo "警告：MaoFan 源拉取失败，固件将不含该主题（框架会回退默认主题）" >&2
+fi
+rm -rf "${Maofan_tmp}"
