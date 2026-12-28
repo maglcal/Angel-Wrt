@@ -1,0 +1,13 @@
+{
+	"admin/services/kuli-helper": {
+		"title": "kuli云 助手",
+		"order": 50,
+		"action": {
+			"type": "template",
+			"path": "kuli-helper"
+		},
+		"depends": {
+			"acl": [ "luci-app-kuli-helper" ]
+		}
+	}
+}

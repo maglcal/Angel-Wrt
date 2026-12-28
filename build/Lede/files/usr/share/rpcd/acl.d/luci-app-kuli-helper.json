@@ -1,0 +1,11 @@
+{
+	"luci-app-kuli-helper": {
+		"description": "Grant access to Mihomo Helper LuCI page",
+		"read": {
+			"uci": [ "kuli-helper" ]
+		},
+		"write": {
+			"uci": [ "kuli-helper" ]
+		}
+	}
+}

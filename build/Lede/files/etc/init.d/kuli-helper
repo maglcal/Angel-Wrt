@@ -1,0 +1,163 @@
+#!/bin/sh /etc/rc.common
+
+START=45
+STOP=10
+USE_PROCD=1
+
+PROG=/usr/bin/kuli-helper
+CONFIG_DIR=/etc/mihomo
+CORE=/etc/mihomo/core/mihomo
+CORE_PIDFILE=/var/run/kuli-helper-core.pid
+OWN_RUNTIME=/tmp/mihomo
+API_SECRET_FILE=/etc/mihomo/.api_secret
+
+# ===== [FIX 2026-12-28] 接管策略路由幂等修复（修复版内置）=====
+# 二进制的接管脚本用 `ip rule add`（不幂等），重启/重复应用报
+# "File exists" → WARN「网络接管脚本返回非零」。
+# 修复：调用 fix-rules.sh 幂等确保规则就位 + 60 秒自愈守护实例。
+FIX_SCRIPT=/usr/lib/kuli-helper/fix-rules.sh
+
+# 单次修复加 30 秒超时，脚本卡死时不会拖住自愈循环
+FIX_TIMEOUT=""
+command -v timeout >/dev/null 2>&1 && FIX_TIMEOUT="timeout 30"
+
+fix_run() {
+	[ -x "$FIX_SCRIPT" ] || return 0
+	$FIX_TIMEOUT "$FIX_SCRIPT"
+}
+
+ensure_api_secret() {
+	mkdir -p "$CONFIG_DIR"
+	if [ ! -f "$API_SECRET_FILE" ] || [ ! -s "$API_SECRET_FILE" ]; then
+		if [ -r /dev/urandom ]; then
+			token=$(head -c 16 /dev/urandom | hexdump -ve '1/1 "%.2x"')
+		else
+			token=$(awk 'BEGIN{srand(); for(i=1;i<=32;i++) printf "%x", int(rand()*16)}')
+		fi
+		[ -n "$token" ] || token="mh_$(date +%s)"
+		printf "%s" "$token" > "$API_SECRET_FILE"
+		chmod 600 "$API_SECRET_FILE" 2>/dev/null || true
+	fi
+}
+
+ensure_tun() {
+	if [ ! -e /dev/net/tun ]; then
+		mkdir -p /dev/net
+		mknod /dev/net/tun c 10 200 2>/dev/null || true
+		chmod 660 /dev/net/tun 2>/dev/null || true
+	fi
+	modprobe tun 2>/dev/null || true
+	if [ ! -e /dev/net/tun ]; then
+		logger -t kuli-helper "TUN unavailable (install kmod-tun for TUN mode); helper still starts"
+	fi
+}
+
+# 停掉本助手拉起的核心（严格比对进程名与工作目录，优雅退出优先）
+stop_own_core() {
+	if [ -f "$CORE_PIDFILE" ]; then
+		pid=$(cat "$CORE_PIDFILE" 2>/dev/null || true)
+		if [ -n "$pid" ] && [ -d "/proc/$pid" ]; then
+			cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)
+			case "$cmdline" in
+				*"mihomo"*"$OWN_RUNTIME"*) kill -15 "$pid" 2>/dev/null || true ;;
+			esac
+		fi
+		rm -f "$CORE_PIDFILE"
+	fi
+
+	for cmdline_file in /proc/[0-9]*/cmdline; do
+		[ -r "$cmdline_file" ] || continue
+		cmdline=$(tr '\0' ' ' < "$cmdline_file" 2>/dev/null || true)
+		case "$cmdline" in
+			*"/mihomo "*" -d $OWN_RUNTIME"*|*"/mihomo "*" -d /tmp/mihomo"*|"mihomo "*" -d $OWN_RUNTIME"*|"mihomo "*" -d /tmp/mihomo"*)
+				pid=${cmdline_file#/proc/}
+				pid=${pid%/cmdline}
+				kill -15 "$pid" 2>/dev/null || true
+				;;
+		esac
+	done
+
+	sleep 1
+
+	for cmdline_file in /proc/[0-9]*/cmdline; do
+		[ -r "$cmdline_file" ] || continue
+		cmdline=$(tr '\0' ' ' < "$cmdline_file" 2>/dev/null || true)
+		case "$cmdline" in
+			*"/mihomo "*" -d $OWN_RUNTIME"*|*"/mihomo "*" -d /tmp/mihomo"*|"mihomo "*" -d $OWN_RUNTIME"*|"mihomo "*" -d /tmp/mihomo"*)
+				pid=${cmdline_file#/proc/}
+				pid=${pid%/cmdline}
+				kill -9 "$pid" 2>/dev/null || true
+				;;
+		esac
+	done
+}
+
+start_service() {
+	ensure_api_secret
+	ensure_tun
+	sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
+
+	# 联动设置：仅在用户开启 IPv6 代理时开启系统 IPv6 转发
+	if [ -f "$CONFIG_DIR/helper_settings.json" ] && grep -q '"enable_ipv6":[[:space:]]*true' "$CONFIG_DIR/helper_settings.json" 2>/dev/null; then
+		sysctl -w net.ipv6.conf.all.forwarding=1 >/dev/null 2>&1 || true
+	fi
+
+	mkdir -p /etc/mihomo/core
+	if [ ! -x "$CORE" ]; then
+		logger -t kuli-helper -p user.warn "⚠️ 核心检测提示：核心文件 ($CORE) 不存在，请访问 Web 控制台下载/部署核心"
+	fi
+
+	procd_open_instance
+	procd_set_param command "$PROG" \
+		--bind "0.0.0.0:19090" \
+		--core-path "$CORE" \
+		--config-dir "$CONFIG_DIR"
+	procd_set_param respawn
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+
+	# ===== [FIX 2026-12-28] 立即修复一次 + 60 秒自愈守护实例 =====
+	# 自愈循环：每轮对齐策略路由；代理跑起来后采集一次诊断到 /tmp/kuli-fix-diag.txt
+	fix_run
+	procd_open_instance kuli-fix-loop
+	procd_set_param command /bin/sh -c "while true; do if [ -x $FIX_SCRIPT ]; then $FIX_TIMEOUT $FIX_SCRIPT; if [ ! -f /tmp/.kuli-fix-diag-done ] && $FIX_TIMEOUT $FIX_SCRIPT --diag; then touch /tmp/.kuli-fix-diag-done; fi; fi; sleep 60; done"
+	procd_set_param respawn
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+}
+
+stop_service() {
+	# 与程序内关闭代理走同一套逻辑：撤销防火墙/路由（含旧版本残留）并按备份还原 dnsmasq，
+	# 只清理本插件的规则，不影响 OpenClash 等其它插件
+	# [FIX] 先停自愈实例，避免它在本函数执行期间把规则补回来
+	procd_kill kuli-helper kuli-fix-loop 2>/dev/null || true
+	[ -x "$PROG" ] && "$PROG" --config-dir "$CONFIG_DIR" --net-restore >/dev/null 2>&1
+	# [FIX] 删除本修复包自己写入的策略路由（只删自己的，插件的规则由上面的 net-restore 处理）
+	[ -x "$FIX_SCRIPT" ] && "$FIX_SCRIPT" --cleanup
+	stop_own_core
+}
+
+reload_service() {
+	if [ -f "$CORE_PIDFILE" ]; then
+		pid=$(cat "$CORE_PIDFILE" 2>/dev/null || true)
+		if [ -n "$pid" ] && [ -d "/proc/$pid" ]; then
+			cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)
+			case "$cmdline" in
+				*"mihomo"*"$OWN_RUNTIME"*) kill -HUP "$pid" 2>/dev/null || true; return 0 ;;
+			esac
+		fi
+	fi
+	for cmdline_file in /proc/[0-9]*/cmdline; do
+		[ -r "$cmdline_file" ] || continue
+		cmdline=$(tr '\0' ' ' < "$cmdline_file" 2>/dev/null || true)
+		case "$cmdline" in
+			*"/mihomo "*" -d $OWN_RUNTIME"*|*"/mihomo "*" -d /tmp/mihomo"*|"mihomo "*" -d $OWN_RUNTIME"*|"mihomo "*" -d /tmp/mihomo"*)
+				pid=${cmdline_file#/proc/}
+				pid=${pid%/cmdline}
+				kill -HUP "$pid" 2>/dev/null || true
+				;;
+		esac
+	done
+}

@@ -1,0 +1,192 @@
+<%+header%>
+<%
+-- 打开页面时在路由器端确认插件服务在运行：安装脚本启动失败、开机未拉起、进程退出等
+-- 情况下自动启用并启动，用户无需再到终端执行 /etc/init.d/kuli-helper start
+local nixio = require "nixio"
+local init_script = "/etc/init.d/kuli-helper"
+
+local function service_listening()
+    local sock = nixio.socket("inet", "stream")
+    if not sock then
+        return false
+    end
+    local ok = sock:connect("127.0.0.1", 19090)
+    sock:close()
+    return ok and true or false
+end
+
+local service_up = service_listening()
+local service_log = ""
+if not service_up then
+    os.execute("logger -t kuli-helper 'LuCI 页面检测到服务未运行，正在自动启动' 2>/dev/null")
+    os.execute(init_script .. " enable >/dev/null 2>&1; " .. init_script .. " start >/dev/null 2>&1")
+    -- 低端设备冷启动较慢，最多等待 15 秒
+    for _ = 1, 30 do
+        nixio.nanosleep(0, 500000000)
+        if service_listening() then
+            service_up = true
+            break
+        end
+    end
+    if not service_up then
+        local p = io.popen("logread 2>/dev/null | grep -i 'kuli-helper' | tail -n 20")
+        if p then
+            service_log = (p:read("*a") or ""):gsub("[&<>]", { ["&"] = "&amp;", ["<"] = "&lt;", [">"] = "&gt;" })
+            p:close()
+        end
+    end
+end
+
+local secret_f = io.open("/etc/mihomo/.api_secret", "r")
+local api_token = ""
+if secret_f then
+    api_token = secret_f:read("*l") or ""
+    secret_f:close()
+    api_token = api_token:gsub("%s+", "")
+end
+%>
+<style>
+  /* 优化嵌入体验，与 LuCI 主题无缝融合 */
+  .cbi-map, #maincontent {
+    padding-top: 0 !important;
+  }
+  .mihomo-embed-wrapper {
+    margin: -12px -15px 0 -15px;
+    padding: 0;
+    width: calc(100% + 30px);
+    overflow: hidden;
+  }
+  #mihomoFrame {
+    width: 100%;
+    min-height: 960px;
+    border: 0;
+    display: block;
+    background-color: transparent;
+  }
+</style>
+
+<% if not service_up then %>
+<div class="alert-message warning" style="margin:16px">
+  <h4>插件服务启动失败</h4>
+  <p>已自动尝试启动插件服务但未成功，请将以下日志截图发给开发者。</p>
+  <pre style="white-space:pre-wrap"><%=service_log ~= "" and service_log or "（没有相关日志）"%></pre>
+  <button class="cbi-button cbi-button-action" onclick="location.reload()">重试</button>
+</div>
+<% end %>
+
+<div class=mihomo-embed-wrapper>
+  <iframe id=mihomoFrame src= frameborder=0 allowtransparency=true></iframe>
+</div>
+
+<script>
+  (function() {
+    var host = window.location.hostname || '127.0.0.1';
+    var apiToken = '<%=api_token%>';
+    // 服务端确认服务无法启动时只显示上方的诊断信息，不再加载必然“拒绝连接”的 iframe
+    var serviceUp = '<%=service_up and "1" or "0"%>' === '1';
+    if (!serviceUp) {
+      document.getElementById('mihomoFrame').style.display = 'none';
+      return;
+    }
+
+    function isDarkMode() {
+      if (document.documentElement.getAttribute('data-darkmode') === 'true') return true;
+      if (document.documentElement.getAttribute('data-darkmode') === 'false') return false;
+      return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    }
+
+    function getLuciBg(dark) {
+      var candidates = [
+        document.body,
+        document.getElementById('maincontent'),
+        document.querySelector('.main'),
+        document.querySelector('.cbi-map'),
+        document.documentElement
+      ];
+      for (var i = 0; i < candidates.length; i++) {
+        var el = candidates[i];
+        if (el) {
+          try {
+            var bg = window.getComputedStyle(el).backgroundColor;
+            if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') {
+              return bg;
+            }
+          } catch (_) {}
+        }
+      }
+      return dark ? '#222222' : '#ffffff';
+    }
+
+    var dark = isDarkMode();
+    var bodyBg = getLuciBg(dark);
+
+    var frame = document.getElementById('mihomoFrame');
+    if (frame) {
+      frame.style.backgroundColor = 'transparent';
+      var params = '?token=' + encodeURIComponent(apiToken) + '&bg=' + encodeURIComponent(bodyBg) + '&dark=' + (dark ? '1' : '0');
+      // 优先通过同端口反向代理 /kuli-helper/ 访问，完美兼容 Docker 未映射 19090、跨域、HTTPS 等环境
+      var rustUrl = '/kuli-helper/' + params;
+      frame.src = rustUrl;
+
+      // 若处于不支持 nginx location 的原生 uhttpd 环境且 404，回退至 host:19090 直连
+      // 若处于路由器刚开机 502/504 阶段，自动轮询重试加载，防止用户停留在 502 错误页
+      var pollAttempts = 0;
+      function checkUpstream() {
+        try {
+          fetch('/kuli-helper/', { method: 'HEAD' }).then(function(res) {
+            if (res.status === 404) {
+              frame.src = 'http://' + host + ':19090/' + params;
+            } else if (res.status === 502 || res.status === 504 || res.status === 503) {
+              if (pollAttempts++ < 15) {
+                setTimeout(checkUpstream, 1000);
+              }
+            } else if (res.ok) {
+              if (pollAttempts > 0) {
+                frame.src = rustUrl;
+              }
+            }
+          }).catch(function() {
+            if (pollAttempts++ < 15) {
+              setTimeout(checkUpstream, 1000);
+            }
+          });
+        } catch (_) {}
+      }
+      checkUpstream();
+
+      function syncTheme() {
+        var currentDark = isDarkMode();
+        var currentBg = getLuciBg(currentDark);
+        try {
+          if (frame.contentWindow) {
+            frame.contentWindow.postMessage({
+              type: 'THEME_SYNC',
+              token: apiToken,
+              dark: currentDark,
+              bg: currentBg
+            }, '*');
+          }
+        } catch (_) {}
+      }
+
+      frame.addEventListener('load', syncTheme);
+
+      if (window.MutationObserver) {
+        var obs = new MutationObserver(syncTheme);
+        obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-darkmode', 'class', 'style'] });
+      }
+
+      if (window.matchMedia) {
+        window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', syncTheme);
+      }
+
+      window.addEventListener('message', function(e) {
+        if (frame && e.source !== frame.contentWindow) return;
+        if (e.data && e.data.type === 'RESIZE_FRAME' && e.data.height) {
+          frame.style.height = Math.max(960, e.data.height) + 'px';
+        }
+      });
+    }
+  })();
+</script>
+<%+footer%>

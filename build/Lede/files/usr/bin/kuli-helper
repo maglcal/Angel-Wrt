@@ -1,0 +1,21 @@
+#!/bin/sh
+# Fat-package launcher: select the correct arch binary at runtime.
+APP_ID="kuli-helper"
+LIB="/usr/lib/$APP_ID"
+DETECT="$LIB/detect-arch.sh"
+
+if [ ! -x "$DETECT" ]; then
+    echo "$APP_ID: missing detect-arch.sh" >&2
+    exit 127
+fi
+
+ARCH="$("$DETECT")" || exit 127
+BIN="$LIB/bin/$ARCH/$APP_ID"
+if [ ! -x "$BIN" ]; then
+    echo "$APP_ID: no binary for architecture '$ARCH'" >&2
+    echo "$APP_ID: available:" >&2
+    ls -1 "$LIB/bin" 2>/dev/null | sed 's/^/  - /' >&2 || true
+    exit 127
+fi
+
+exec "$BIN" "$@"

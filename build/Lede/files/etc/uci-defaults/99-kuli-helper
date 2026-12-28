@@ -1,0 +1,11 @@
+#!/bin/sh
+# 首启启用 kuli-helper 服务（files/ 通道不跑 ipk 的 postinst，这里补 enable+start）。
+# 幂等：uci-defaults 机制只跑一次；enable 重复执行无副作用。
+
+[ -x /etc/init.d/kuli-helper ] || exit 0
+
+/etc/init.d/kuli-helper enable 2>/dev/null || true
+# 首启直接拉起（失败不阻断，LuCI 页面打开时会重试）
+/etc/init.d/kuli-helper start >/dev/null 2>&1 || true
+
+exit 0
