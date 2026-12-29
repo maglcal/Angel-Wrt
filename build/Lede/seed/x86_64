@@ -22,8 +22,6 @@ CONFIG_PACKAGE_coreutils=y
 CONFIG_PACKAGE_coreutils-stty=y
 CONFIG_PACKAGE_easytier=y
 CONFIG_PACKAGE_frpc=y
-# ip-tiny 与 ip-full 互斥（都提供 ip 命令）；luci-app-tailscale-community 依赖 ip-full，
-# 故移除 ip-tiny，由 tailscale 依赖自动引入 ip-full（ip-full 是 ip-tiny 超集，zerotier/arpbind 所需 ip 命令均满足）。
 CONFIG_PACKAGE_iptables-mod-conntrack-extra=y
 CONFIG_PACKAGE_iptables-mod-ipopt=y
 CONFIG_PACKAGE_ipv6helper=y
